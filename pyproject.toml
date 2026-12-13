@@ -1,6 +1,6 @@
 [project]
 name = "rarbgenc"
-version = "1.3.2"
+version = "1.4.0"
 description = "Desktop encoder for x264/x265 MP4 files using RARBG sample-based 2-pass profiles"
 readme = "README.md"
 authors = [
