@@ -39,6 +39,34 @@ def test_parse_probe():
     assert "1:30:00" in info.summary()
 
 
+def test_bluray_audio_metadata(tmp_path):
+    path = tmp_path / "STREAM" / "00000.m2ts"
+    clip = tmp_path / "CLIPINF" / "00000.clpi"
+    clip.parent.mkdir()
+    program = bytes.fromhex("00 01 00000000 0100 03 00 1011 02 1b61")
+    program += bytes.fromhex("1100 05 8031") + b"zho"
+    program += bytes.fromhex("1101 05 8561") + b"eng"
+    header = b"HDMV0200" + bytes(4) + (16).to_bytes(4) + len(program).to_bytes(4)
+    data = {"streams": [
+        {"codec_type": "audio", "id": "0x1101", "codec_name": "dts", "profile": "DTS-HD HRA"},
+        {"codec_type": "audio", "id": "0x1100", "codec_name": "pcm_bluray", "tags": {"language": "und"}},
+        {"codec_type": "audio", "id": "0x1102", "codec_name": "ac3"},
+    ]}
+    for content in (None, header + program[:-1], header + program[:-8] + bytes(8)):
+        if content is not None:
+            clip.write_bytes(content)
+        assert all(t.language is None for t in parse_probe(path, data).audio_tracks)
+
+    clip.write_bytes(header + program)
+    tracks = parse_probe(path, data).audio_tracks
+    assert [t.language for t in tracks] == ["eng", "zho", None]
+    assert "DTS-HD HRA" in tracks[0].label()
+    assert "LPCM" in tracks[1].label()
+    assert "AC3" in tracks[2].label()
+    data["streams"][0]["tags"] = {"language": "kor"}
+    assert parse_probe(path, data).audio_tracks[0].language == "kor"
+
+
 def test_parse_probe_fallbacks():
     data = {
         "streams": [{"index": 0, "codec_type": "video", "codec_name": "h264",

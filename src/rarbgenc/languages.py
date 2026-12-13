@@ -93,6 +93,8 @@ def normalize(code: str | None) -> str | None:
 
 def display_name(code: str) -> str:
     """콤보박스 표시용 문자열"""
+    if code == "zho":
+        return "zho - Chinese"
     for c, name in LANGUAGES:
         if c == code:
             return f"{c} - {name}"

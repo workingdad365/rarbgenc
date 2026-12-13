@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import struct
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -28,9 +29,13 @@ class AudioTrack:
     language: str | None  # 정규화된 ISO 639-2 코드, 없으면 None
     title: str
     is_default: bool
+    profile: str = ""
 
     def label(self) -> str:
-        parts = [f"#{self.order + 1}", self.language or "(no language)", self.codec]
+        codec = {"pcm_bluray": "LPCM", "ac3": "AC3", "dts": "DTS"}.get(self.codec, self.codec)
+        if self.codec == "dts" and self.profile.startswith("DTS"):
+            codec = self.profile
+        parts = [f"#{self.order + 1}", self.language or "(no language)", codec]
         parts.append(self.channel_layout or f"{self.channels}ch")
         if self.title:
             parts.append(f'"{self.title}"')
@@ -82,6 +87,44 @@ def _to_float(value) -> float | None:
     return result if result > 0 else None
 
 
+def _clip_languages(path: Path) -> dict[int, str]:
+    """Blu-ray CLPI의 ProgramInfo에서 오디오 PID별 언어를 읽음."""
+    if path.suffix.lower() != ".m2ts" or path.parent.name.upper() != "STREAM":
+        return {}
+    clip = path.parent.parent / "CLIPINF" / f"{path.stem}.clpi"
+    result = {}
+    try:
+        with clip.open("rb") as f:
+            magic, offset = struct.unpack(">4s8xI", f.read(16))
+            if magic != b"HDMV":
+                return {}
+            f.seek(offset)
+            size, = struct.unpack(">I", f.read(4))
+            if size > 1024 * 1024:
+                return {}
+            data = f.read(size)
+            if len(data) != size:
+                return {}
+
+        pos = 2
+        for _ in range(data[1]):
+            count = data[pos + 6]
+            pos += 8
+            for _ in range(count):
+                pid, length = struct.unpack_from(">HB", data, pos)
+                pos += 3
+                if not length or pos + length > size:
+                    return {}
+                if length >= 5 and data[pos] in (*range(0x80, 0x87), 0xA1, 0xA2):
+                    code = languages.normalize(data[pos + 2:pos + 5].decode("ascii", "replace"))
+                    if code:
+                        result.setdefault(pid, code)
+                pos += length
+    except (OSError, struct.error, IndexError):
+        return {}
+    return result
+
+
 def parse_probe(path: Path, data: dict) -> MediaInfo:
     """ffprobe JSON 출력을 MediaInfo 로 변환함"""
     streams = data.get("streams") or []
@@ -101,18 +144,29 @@ def parse_probe(path: Path, data: dict) -> MediaInfo:
         duration = _to_float(video.get("duration"))
 
     tracks: list[AudioTrack] = []
+    clip_languages = None
     for s in streams:
         if s.get("codec_type") != "audio":
             continue
         tags = {k.lower(): v for k, v in (s.get("tags") or {}).items()}
+        language = languages.normalize(tags.get("language"))
+        if not language and s.get("id") is not None:
+            if clip_languages is None:
+                clip_languages = _clip_languages(path)
+            if clip_languages:
+                try:
+                    language = clip_languages.get(int(str(s["id"]), 0))
+                except ValueError:
+                    pass
         tracks.append(
             AudioTrack(
                 stream_index=int(s.get("index", 0)),
                 order=len(tracks),
                 codec=s.get("codec_name") or "unknown",
+                profile=s.get("profile") or "",
                 channels=int(s.get("channels") or 0),
                 channel_layout=s.get("channel_layout") or "",
-                language=languages.normalize(tags.get("language")),
+                language=language,
                 title=tags.get("title") or "",
                 is_default=bool((s.get("disposition") or {}).get("default")),
             )
