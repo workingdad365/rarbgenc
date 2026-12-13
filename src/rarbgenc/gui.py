@@ -159,7 +159,7 @@ class SourceLoader(QThread):
                 continue
             if not media.has_video:
                 self.errors.append(f"{path}: No video stream")
-            elif not media.is_1080p:
+            elif not media.supported_resolution:
                 self.errors.append(
                     f"{path}: Unsupported source resolution: {media.width or '?'}x{media.height or '?'}"
                 )
@@ -642,7 +642,7 @@ class MainWindow(QMainWindow):
             self.status_label.setText("No supported video files found in the new inputs")
             QMessageBox.warning(
                 self, "No videos added",
-                "No supported 1080p video files were found in these inputs.\n"
+                "No supported 1080p or 4K UHD video files were found in these inputs.\n"
                 "See the log for skipped files.",
             )
         else:
@@ -683,7 +683,7 @@ class MainWindow(QMainWindow):
         if not media.has_video:
             QMessageBox.critical(self, "No video", f"{file.name} has no video stream.")
             return
-        if not media.is_1080p:
+        if not media.supported_resolution:
             error = (
                 f"{file}: Unsupported source resolution: {media.width or '?'}x{media.height or '?'}"
             )
@@ -708,7 +708,7 @@ class MainWindow(QMainWindow):
                 self._sources.append(media)
                 known.add(key)
                 added += 1
-        if self._sources and (self.media is None or not self.media.is_1080p):
+        if self._sources and (self.media is None or not self.media.supported_resolution):
             self._show_media(self._sources[0])
         if added:
             self.progress_bar.setRange(0, 1000)
@@ -750,7 +750,7 @@ class MainWindow(QMainWindow):
         self.queue_view.clear()
         self._queue_items.clear()
         for media in self._sources:
-            status = statuses.get(media.path, "Queued" if media.is_1080p else "Unsupported")
+            status = statuses.get(media.path, "Queued" if media.supported_resolution else "Unsupported")
             item = QTreeWidgetItem([media.path.name, status, str(media.path.parent)])
             item.setData(0, Qt.ItemDataRole.UserRole, str(media.path))
             item.setToolTip(0, f"{media.path}\n{media.summary()}")
@@ -904,7 +904,7 @@ class MainWindow(QMainWindow):
         self.start_button.setEnabled(
             not self._encoding and self.loader is None
             and self.ffmpeg is not None and self.media is not None
-            and self.media.is_1080p
+            and self.media.supported_resolution
         )
 
     # ---- 인코딩 ----
@@ -915,13 +915,10 @@ class MainWindow(QMainWindow):
         resolution = f"{media.width or '?'}x{media.height or '?'}"
         self.status_label.setText(f"Unsupported source resolution: {resolution}")
         QMessageBox.warning(
-            self, "1080p source required",
+            self, "Unsupported source resolution",
             f"{media.path.name}\nSource resolution: {resolution}\n\n"
-            "These encoding profiles support only 1080p sources.\n"
-            "1920x1080 and cropped 1080p (e.g. 1920x804 or 1920x1040) are supported.\n"
-            "Dimensions must be positive even numbers, no larger than 1920x1080, "
-            "with width 1920 or height 1080.\n"
-            "Choose a supported source; automatic resizing is not performed.",
+            "Choose 1920x1080 or 3840x2160 (automatically downscaled to 1080p).\n"
+            "Cropped sources must retain one original dimension and have even dimensions.",
         )
 
     def _set_inputs_enabled(self, enabled: bool) -> None:
@@ -937,7 +934,7 @@ class MainWindow(QMainWindow):
     def start_encoding(self) -> None:
         if self.media is None or self.ffmpeg is None or self._encoding or self.loader is not None:
             return
-        if not self.media.is_1080p:
+        if not self.media.supported_resolution:
             self._show_resolution_warning()
             return
         track = self._current_track()
@@ -996,8 +993,8 @@ class MainWindow(QMainWindow):
         outputs: set[Path] = set()
         jobs = []
         for media in sources:
-            if not media.is_1080p:
-                QMessageBox.warning(self, "1080p source required", f"{media.path}\nUnsupported source resolution.")
+            if not media.supported_resolution:
+                self._show_resolution_warning(media)
                 return []
             out = encoder.output_path_for(
                 media.path, self.output_dir_edit.text(), self.suffix_edit.text()
@@ -1028,6 +1025,8 @@ class MainWindow(QMainWindow):
                 language=track.language if track and track.language else fallback,
                 description=description,
                 video_codec=self.codec_combo.currentData(),
+                downscale=media.is_uhd,
+                color_transfer=media.color_transfer,
             )
             jobs.append((media, job))
         return jobs

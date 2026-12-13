@@ -4,7 +4,7 @@
 
 **English** | [한국어](README.ko.md)
 
-A small desktop app (PySide6) that encodes only 1080p source videos into H.264 or H.265 MP4 files using
+A small desktop app (PySide6) that encodes 1080p and 4K UHD sources into 1080p H.264 or H.265 MP4 files using
 2-pass profiles reconstructed from RARBG Blu-ray samples.
 
 ![](screenshot.webp)
@@ -16,7 +16,7 @@ A small desktop app (PySide6) that encodes only 1080p source videos into H.264 o
 - Select multiple videos in the file dialog, or drag & drop files and folders
 - Scan all subdirectories for videos, remove duplicates, and encode the queue sequentially
 - Inspect queue entries and their status, remove selected jobs, or clear the entire queue
-- Only 1080p sources are accepted; unsupported resolutions trigger a warning and cannot be encoded
+- Automatically downscales 4K UHD sources to 1080p and tone maps UHD PQ video to SDR
 - Choose H.264 / x264 (8-bit, 2500 kbps, default) or H.265 / x265 (10-bit, 2000 kbps)
 - Pick the audio track to encode (all tracks are listed via `ffprobe`)
 - The audio language tag is copied from the source track. Only when the source has
@@ -45,22 +45,24 @@ A small desktop app (PySide6) that encodes only 1080p source videos into H.264 o
 
 Only the first video stream and the selected audio track are written; subtitles are not included.
 Pass log files go to a temporary folder and are deleted after encoding.
-Resolution and frame rate follow the source; these profiles target SDR Blu-ray material,
-not HDR tone mapping or automatic 1080p resizing.
+The frame rate follows the source. UHD PQ (HDR10) conversion to BT.709 SDR requires
+FFmpeg with the `zscale` and `tonemap` filters.
 
 ### Supported source resolutions
 
-Both x264 and x265 profiles are restricted to 1080p sources. The app checks the first
+For both x264 and x265, the app checks the first
 non-cover-art video stream reported by `ffprobe`:
 
 - Full HD: `1920x1080`.
 - Cropped 1080p: positive, even dimensions no larger than `1920x1080`, with either
   width `1920` or height `1080`. This includes `1920x804`, `1920x1040`, and `1440x1080`.
-- Other sizes (including 720p and 4K), unknown dimensions, and odd dimensions are rejected.
+- 4K UHD: `3840x2160` or cropped with one dimension retained. Lanczos scaling fits the
+  image inside `1920x1080` without stretching (e.g. `3840x1608` becomes `1920x804`).
+- Other sizes (including 720p), unknown dimensions, and odd dimensions are rejected.
 
 Opening a single unsupported source shows a warning with its resolution and excludes
 it from the queue. **Start encoding** is disabled when no supported source is queued.
-The resolution is also checked before encoding starts. No automatic scaling is performed.
+The resolution is also checked before encoding starts.
 For multiple files or folders, unsupported and unreadable files are logged and skipped.
 This is a dimension-based check; it cannot establish a file's original resolution before cropping or upscaling.
 
@@ -146,7 +148,7 @@ Output: `<output dir>/<source name><suffix>.mp4`
 - Folder scanning and video inspection run in the background and can be cancelled.
 - Inputs keep their supplied order. Within each folder, files are sorted by name,
   followed by subfolders in name order. Video extensions identify candidates;
-  `ffprobe` verifies the video stream and supported 1080p dimensions.
+  `ffprobe` verifies the video stream and supported dimensions.
   Overlapping folders and repeated files are deduplicated. Directory symlinks and
   junctions are not followed during recursive traversal.
 - The audio track number selected for the first video applies to all files. If that

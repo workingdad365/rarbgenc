@@ -52,6 +52,7 @@ class MediaInfo:
     height: int | None
     video_codec: str | None
     audio_tracks: list[AudioTrack] = field(default_factory=list)
+    color_transfer: str | None = None
 
     @property
     def has_video(self) -> bool:
@@ -59,19 +60,32 @@ class MediaInfo:
 
     @property
     def is_1080p(self) -> bool:
+        return self._matches_frame(1920, 1080)
+
+    @property
+    def is_uhd(self) -> bool:
+        return self._matches_frame(3840, 2160)
+
+    @property
+    def supported_resolution(self) -> bool:
+        return self.is_1080p or self.is_uhd
+
+    def _matches_frame(self, max_width: int, max_height: int) -> bool:
         width, height = self.width, self.height
         if not self.has_video or not isinstance(width, int) or not isinstance(height, int):
             return False
         return (
-            0 < width <= 1920 and 0 < height <= 1080
+            0 < width <= max_width and 0 < height <= max_height
             and width % 2 == 0 and height % 2 == 0
-            and (width == 1920 or height == 1080)
+            and (width == max_width or height == max_height)
         )
 
     def summary(self) -> str:
         parts = []
         if self.video_codec:
             parts.append(f"{self.video_codec} {self.width}x{self.height}")
+            if self.is_uhd:
+                parts.append("1080p SDR" if self.color_transfer == "smpte2084" else "1080p")
         if self.duration:
             total = int(self.duration)
             parts.append(f"{total // 3600:d}:{total % 3600 // 60:02d}:{total % 60:02d}")
@@ -178,6 +192,7 @@ def parse_probe(path: Path, data: dict) -> MediaInfo:
         width=video.get("width") if video else None,
         height=video.get("height") if video else None,
         video_codec=video.get("codec_name") if video else None,
+        color_transfer=video.get("color_transfer") if video else None,
         audio_tracks=tracks,
     )
 

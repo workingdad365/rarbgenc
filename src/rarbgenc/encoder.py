@@ -55,6 +55,8 @@ class EncodeJob:
     language: str
     description: str
     video_codec: str = "x264"
+    downscale: bool = False
+    color_transfer: str | None = None
 
     def __post_init__(self) -> None:
         if self.video_codec not in ("x264", "x265"):
@@ -72,12 +74,23 @@ def output_path_for(input_path: Path, output_dir: str, suffix: str) -> Path:
 
 
 def _common_prefix(ffmpeg: str, job: EncodeJob) -> list[str]:
-    return [
+    cmd = [
         ffmpeg, "-y", "-hide_banner", "-nostdin", "-nostats",
         "-loglevel", "error", "-progress", "pipe:1",
         "-i", str(job.input_path),
         "-map", "0:V:0",
     ]
+    if job.downscale:
+        scale = "scale=1920:1080:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=lanczos"
+        if job.color_transfer == "smpte2084":
+            scale += (
+                ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709"
+                ",tonemap=mobius:desat=2,zscale=t=bt709:m=bt709:r=limited"
+                ",sidedata=delete:MASTERING_DISPLAY_METADATA,sidedata=delete:CONTENT_LIGHT_LEVEL"
+            )
+            cmd += ["-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709"]
+        cmd += ["-vf", scale]
+    return cmd
 
 
 def _video_options(job: EncodeJob, passlog: Path, pass_no: int) -> list[str]:

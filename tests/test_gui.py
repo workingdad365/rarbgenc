@@ -222,7 +222,8 @@ def test_non_1080p_file_blocks_encoding(qapp, no_dialogs, ffmpeg_paths, sample_d
 @pytest.mark.parametrize(
     ("width", "height", "supported"),
     [(1920, 804, True), (1920, 1040, True), (1440, 1080, True),
-     (1280, 720, False), (3840, 2160, False), (None, None, False)],
+     (1280, 720, False), (3840, 2160, True), (3840, 1608, True),
+     (3840, 1607, False), (None, None, False)],
 )
 def test_window_resolution_gate(qapp, no_dialogs, ffmpeg_paths, tmp_path, monkeypatch,
                                 width, height, supported):
@@ -230,6 +231,8 @@ def test_window_resolution_gate(qapp, no_dialogs, ffmpeg_paths, tmp_path, monkey
     monkeypatch.setattr(gui, "probe", lambda *_args: media)
     window = gui.MainWindow(Settings(), str(media.path))
     assert window.start_button.isEnabled() is supported
+    if supported:
+        assert window._prepare_jobs("eng", "")[0][1].downscale == (width == 3840)
     assert bool(no_dialogs) is not supported
     window.close()
 

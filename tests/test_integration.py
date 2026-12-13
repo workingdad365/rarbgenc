@@ -27,6 +27,8 @@ def _run_encode(ffmpeg_paths, src: Path, out: Path, track_order: int | None, lan
         language=language,
         description="Encoded using the same settings as rarbg",
         video_codec=video_codec,
+        downscale=info.is_uhd,
+        color_transfer=info.color_transfer,
     )
     passlog = workdir / "passlog"
     for build in (encoder.build_pass1, encoder.build_pass2):
@@ -43,6 +45,22 @@ def _run_encode(ffmpeg_paths, src: Path, out: Path, track_order: int | None, lan
             for line in result.stdout.decode().splitlines()
         ]
         assert any(s is not None and s > 0 for s in seconds)
+
+
+@pytest.mark.parametrize("size,expected", [("3840x2160", (1920, 1080)), ("3840x1608", (1920, 804))])
+def test_uhd_downscale(ffmpeg_paths, tmp_path, size, expected):
+    src = tmp_path / "uhd.mkv"
+    out = tmp_path / "out.mp4"
+    subprocess.run([
+        ffmpeg_paths.ffmpeg, "-v", "error", "-f", "lavfi", "-i", f"color=s={size}:d=0.24",
+        "-vf", "format=yuv420p10le,setparams=color_trc=smpte2084:color_primaries=bt2020:colorspace=bt2020nc",
+        "-c:v", "ffv1", str(src),
+    ], check=True)
+    assert probe(ffmpeg_paths.ffprobe, src).color_transfer == "smpte2084"
+    _run_encode(ffmpeg_paths, src, out, None, "eng", tmp_path)
+    video = _ffprobe_json(ffmpeg_paths.ffprobe, out)["streams"][0]
+    assert (video["width"], video["height"]) == expected
+    assert video["color_transfer"] == video["color_space"] == video["color_primaries"] == "bt709"
 
 
 def _ffprobe_json(ffprobe: str, path: Path) -> dict:
