@@ -41,7 +41,7 @@ A small desktop app (PySide6) that encodes 1080p and 4K UHD sources into 1080p H
 | Audio (source 2 to 5 ch) | AAC 128k, 2 channels (downmix) |
 | Audio (mono source) | AAC 96k, 1 channel |
 | Audio sample rate | 48000 Hz for both video codecs |
-| Metadata | `creation_time=now`, `title` / `comment` = source file name, `description` = your text, audio `language` = source (or chosen) code, video `language` cleared |
+| Metadata | `creation_time=now`, `title` / `comment` = your title, `description` = your text, audio `language` = source (or chosen) code, video `language` cleared |
 
 Only the first video stream and the selected audio track are written; subtitles are not included.
 Pass log files go to a temporary folder and are deleted after encoding.
@@ -137,8 +137,8 @@ rarbgenc "movie.mkv"     # open the window with a file preloaded
 
 1. Drop videos or folders on the window (or select multiple files with **Open...**).
 2. Inspect the **Queue** tab and use **Remove selected** to exclude unwanted jobs.
-3. Choose the audio track. Set the language only if the source track has none.
-4. Select **Output > Video**, then edit the description, output directory and suffix if needed.
+3. Select one row at a time in **Queue**. Under **Selected file**, edit the title, description, audio track and language (if missing).
+4. Choose the codec, output directory and suffix under **Output (all files)**.
 5. Once scanning finishes, click **Start encoding** once to process the entire queue.
 
 Output: `<output dir>/<source name><suffix>.mp4`
@@ -151,11 +151,13 @@ Output: `<output dir>/<source name><suffix>.mp4`
   `ffprobe` verifies the video stream and supported dimensions.
   Overlapping folders and repeated files are deduplicated. Directory symlinks and
   junctions are not followed during recursive traversal.
-- The audio track number selected for the first video applies to all files. If that
-  number is absent, the file's default audio track (or first track) is used.
+- Edits stay with each queued file when switching rows. **Title** defaults to the source
+  filename without its extension. Clear it to omit both MP4 `title` and `comment` tags.
+  Editing the title leaves the output filename unchanged.
+- Each file starts with its default audio track, or its first track if none is marked as default.
   Each track keeps its own language tag, with the saved fallback language used only
   when no tag exists. Silent videos remain silent.
-- Codec, description, output directory and suffix apply to the entire queue.
+- Codec, output directory and suffix apply to the entire queue.
   A blank output directory saves each result alongside its source. Conflicting output
   names receive `_2`, `_3`, etc. No output may overwrite a queued source.
   Existing output files are confirmed together before encoding starts.

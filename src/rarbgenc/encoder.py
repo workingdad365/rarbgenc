@@ -57,14 +57,14 @@ class EncodeJob:
     video_codec: str = "x264"
     downscale: bool = False
     color_transfer: str | None = None
+    title: str | None = None
 
     def __post_init__(self) -> None:
         if self.video_codec not in ("x264", "x265"):
             raise ValueError(f"Unsupported video codec: {self.video_codec}")
 
-    @property
-    def title(self) -> str:
-        return self.input_path.stem
+        if self.title is None:
+            self.title = self.input_path.stem
 
 
 def output_path_for(input_path: Path, output_dir: str, suffix: str) -> Path:

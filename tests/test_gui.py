@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
+import subprocess
 from dataclasses import replace
 from pathlib import Path
 from threading import Event
@@ -232,7 +234,7 @@ def test_window_resolution_gate(qapp, no_dialogs, ffmpeg_paths, tmp_path, monkey
     window = gui.MainWindow(Settings(), str(media.path))
     assert window.start_button.isEnabled() is supported
     if supported:
-        assert window._prepare_jobs("eng", "")[0][1].downscale == (width == 3840)
+        assert window._prepare_jobs()[0][1].downscale == (width == 3840)
     assert bool(no_dialogs) is not supported
     window.close()
 
@@ -307,16 +309,31 @@ def test_folder_batch_encodes_all_supported_videos(qapp, no_dialogs, ffmpeg_path
     assert [media.path for media in window._sources] == [first, second]
     assert len(window._source_errors) == 2
     assert no_dialogs == []
+    window.title_edit.setText("천녀유혼")
     window.track_combo.setCurrentIndex(1)
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(1))
+    assert window.title_edit.text() == "second"
+    window.title_edit.clear()
+    window.description_combo.setEditText("Second movie")
+    window.track_combo.setCurrentIndex(0)
+    window.language_combo.setEditText("jpn")
     window.start_encoding()
     assert window.runner is not None
     assert not window.output_browse.isEnabled()
     _wait_finished(window)
-    for path in (source / "first_ENCODED.mp4", nested / "second_ENCODED.mp4"):
+    for path, language in [(source / "first_ENCODED.mp4", "kor"), (nested / "second_ENCODED.mp4", "jpn")]:
         media = gui.probe(ffmpeg_paths.ffprobe, path)
         assert media.is_1080p
         assert len(media.audio_tracks) == 1
-        assert media.audio_tracks[0].language == "kor"
+        assert media.audio_tracks[0].language == language
+        tags = json.loads(subprocess.check_output([
+            ffmpeg_paths.ffprobe, "-v", "error", "-show_entries", "format_tags", "-of", "json", str(path),
+        ]))["format"]["tags"]
+        if language == "kor":
+            assert tags["title"] == tags["comment"] == "천녀유혼"
+        else:
+            assert "title" not in tags and "comment" not in tags
+            assert tags["description"] == "Second movie"
     assert "2 succeeded, 0 failed, 2 skipped" in window.queue_label.text()
     assert window.progress_bar.value() == 1000
     assert [kind for kind, _ in no_dialogs] == ["information"]
@@ -471,12 +488,46 @@ def test_batch_uses_each_files_audio_indices_and_languages(batch_window, no_dial
     window._show_media(first)
     window.track_combo.setCurrentIndex(1)
     window.language_combo.setEditText("fre")
+    window.title_edit.setText("First")
+    window.description_combo.setEditText("First description")
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(2))
+    assert window.media is third
+    assert window.track_combo.currentIndex() == 0
+    window.title_edit.setText("Third")
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(0))
+    assert window.title_edit.text() == "First"
+    assert window.description_combo.currentText() == "First description"
+    assert window.track_combo.currentIndex() == 1
+    assert window.language_combo.currentText() == "fre"
     window.start_encoding()
     jobs = [runners[0].job, *(job for _, job in window._jobs)]
+    assert [job.title for job in jobs] == ["First", "b", "Third"]
     assert [(job.audio_stream_index, job.audio_channels, job.language) for job in jobs] == [
-        (5, 6, "fre"), (3, 1, "jpn"), (7, 2, "kor"),
+        (5, 6, "fre"), (3, 1, "jpn"), (1, 2, "eng"),
     ]
+    assert not window.title_edit.isEnabled()
     window.cancel_encoding()
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(2))
+    assert window.title_edit.text() == "Third"
+
+
+def test_invalid_language_focuses_affected_file_before_encoding(batch_window, no_dialogs):
+    window, runners, media = batch_window
+    first, second, third = media.values()
+    second.audio_tracks = [AudioTrack(1, 0, "aac", 2, "stereo", None, "", True)]
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(1))
+    window.language_combo.setEditText("xx")
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(2))
+    window.title_edit.setText("Third")
+    window.start_encoding()
+    assert runners == []
+    assert no_dialogs[-1][0] == "critical"
+    assert window.media is second
+    assert window.language_combo.currentText() == "xx"
+    window.language_combo.setEditText("kor")
+    jobs = window._prepare_jobs()
+    assert jobs[1][1].language == "kor"
+    assert jobs[2][1].title == "Third"
 
 
 def test_empty_folder_preserves_previous_queue(batch_window, tmp_path, no_dialogs):

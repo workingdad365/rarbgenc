@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QProcess, Qt, QThread, QTimer, Signal
@@ -40,6 +41,15 @@ from rarbgenc import __version__, encoder, ffmpeg_tools, languages
 from rarbgenc.probe import MediaInfo, ProbeError, probe
 from rarbgenc.settings import Settings
 from rarbgenc.sources import VIDEO_EXTENSIONS, iter_video_files
+
+
+@dataclass
+class QueueEdits:
+    title: str
+    description: str
+    track_index: int
+    languages: dict[int, str]
+
 
 VIDEO_FILTER = "Video files (" + " ".join(f"*{ext}" for ext in VIDEO_EXTENSIONS) + ");;All files (*)"
 DROP_PROMPT = "Drop video files or folders here"
@@ -313,7 +323,8 @@ class MainWindow(QMainWindow):
         self._total = 0
         self._completed = 0
         self._failed = 0
-        self._track_order = -1
+        self._edits: dict[Path, QueueEdits] = {}
+        self._editing_path: Path | None = None
         self._started_at = 0.0
         self._batch_started_at = 0.0
         self._last_result = (False, "")
@@ -392,14 +403,21 @@ class MainWindow(QMainWindow):
         source_layout.addWidget(self.queue_label)
         root.addWidget(source_box)
 
-        # 오디오
-        audio_box = QGroupBox("Audio", self)
+        # 파일별 설정
+        audio_box = QGroupBox("Selected file", self)
         audio_form = QFormLayout(audio_box)
+        self.title_edit = QLineEdit(audio_box)
+        self.title_edit.setEnabled(False)
+        self.title_edit.setPlaceholderText("No MP4 title")
+        self.title_edit.setToolTip("MP4 title and comment. Does not change the output filename.")
+        self.description_combo = QComboBox(audio_box)
+        self.description_combo.setEditable(True)
+        self.description_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.description_combo.lineEdit().setMaxLength(255)
+        audio_form.addRow("Title:", self.title_edit)
+        audio_form.addRow("Description:", self.description_combo)
         self.track_combo = QComboBox(audio_box)
-        self.track_combo.setToolTip(
-            "For a batch, use this audio track number in every file. "
-            "If absent, use that file's default or first audio track."
-        )
+        self.track_combo.setToolTip("Choose the audio track for this file only.")
         self.track_combo.currentIndexChanged.connect(self._on_track_changed)
         self.language_combo = QComboBox(audio_box)
         self.language_combo.setEditable(True)
@@ -408,22 +426,18 @@ class MainWindow(QMainWindow):
             self.language_combo.addItem(languages.display_name(code), code)
         self.language_note = _elastic(QLabel("", audio_box))
         self.audio_out_label = QLabel("", audio_box)
-        audio_form.addRow("Track:", self.track_combo)
+        audio_form.addRow("Audio track:", self.track_combo)
         audio_form.addRow("Language:", self.language_combo)
         audio_form.addRow("", self.language_note)
         audio_form.addRow("Output:", self.audio_out_label)
         root.addWidget(audio_box)
 
         # 출력
-        output_box = QGroupBox("Output", self)
+        output_box = QGroupBox("Output (all files)", self)
         output_form = QFormLayout(output_box)
         self.codec_combo = QComboBox(output_box)
         self.codec_combo.addItem("H.264 / x264 - 8-bit, 2500 kbps", "x264")
         self.codec_combo.addItem("H.265 / x265 - 10-bit, 2000 kbps", "x265")
-        self.description_combo = QComboBox(output_box)
-        self.description_combo.setEditable(True)
-        self.description_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.description_combo.lineEdit().setMaxLength(255)
         dir_row = QHBoxLayout()
         self.output_dir_edit = QLineEdit(output_box)
         self.output_dir_edit.setPlaceholderText("Same folder as source")
@@ -439,7 +453,6 @@ class MainWindow(QMainWindow):
         _elastic(self.output_preview)
         self.output_preview.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         output_form.addRow("Video:", self.codec_combo)
-        output_form.addRow("Description:", self.description_combo)
         output_form.addRow("Directory:", dir_row)
         output_form.addRow("Suffix:", self.suffix_edit)
         output_form.addRow("File:", self.output_preview)
@@ -475,6 +488,7 @@ class MainWindow(QMainWindow):
         self.queue_view.setColumnWidth(0, 240)
         self.queue_view.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.queue_view.itemSelectionChanged.connect(self._update_queue_controls)
+        self.queue_view.itemSelectionChanged.connect(self._edit_selected_file)
         queue_layout.addWidget(self.queue_view)
         queue_buttons = QHBoxLayout()
         self.remove_queue_button = QPushButton("Remove selected", queue_page)
@@ -613,6 +627,8 @@ class MainWindow(QMainWindow):
         self.loader = SourceLoader(self.ffmpeg.ffprobe, list(paths), self)
         self.loader.progress.connect(self.status_label.setText)
         self.loader.finished.connect(self._on_sources_loaded)
+        self._save_edits()
+        self.queue_view.setEnabled(False)
         self._set_inputs_enabled(False)
         self._update_queue_controls()
         self.queue_tabs.setCurrentIndex(0)
@@ -625,6 +641,7 @@ class MainWindow(QMainWindow):
         assert loader is not None
         cancelled = self._cancelled
         self.loader = None
+        self.queue_view.setEnabled(True)
         loader.deleteLater()
         if self._clear_requested:
             self._reset_queue()
@@ -706,6 +723,13 @@ class MainWindow(QMainWindow):
             key = media.path.resolve()
             if key not in known:
                 self._sources.append(media)
+                default = next((t.order for t in media.audio_tracks if t.is_default), 0)
+                description = self.settings.description if self.media else self.description_combo.currentText()
+                fallback = languages.display_name(self.settings.fallback_language)
+                self._edits[media.path] = QueueEdits(
+                    media.path.stem, description, default,
+                    {t.order: fallback for t in media.audio_tracks if not t.language},
+                )
                 known.add(key)
                 added += 1
         if self._sources and (self.media is None or not self.media.supported_resolution):
@@ -720,8 +744,31 @@ class MainWindow(QMainWindow):
         self._update_start_enabled()
         return added
 
+    def _save_edits(self) -> None:
+        if not self.media or self.media.path not in self._edits or self._encoding:
+            return
+        edits = self._edits[self.media.path]
+        edits.title = self.title_edit.text()
+        edits.description = self.description_combo.currentText()
+        if self.language_combo.isEnabled():
+            edits.languages[edits.track_index] = self.language_combo.currentText()
+
+    def _edit_selected_file(self) -> None:
+        selected = self.queue_view.selectedItems()
+        if self._encoding or self.loader is not None or len(selected) != 1:
+            return
+        media = self._sources[self.queue_view.indexOfTopLevelItem(selected[0])]
+        if media is not self.media:
+            self._save_edits()
+            self._show_media(media)
+
     def _show_media(self, media: MediaInfo | None) -> None:
         self.media = media
+        edits = self._edits.get(media.path) if media else None
+        self.title_edit.setEnabled(edits is not None and not self._encoding)
+        self.title_edit.setText(edits.title if edits else "")
+        if edits:
+            self.description_combo.setEditText(edits.description)
         self.drop_area.setText(f"{media.path.name}\n{media.path.parent}" if media else DROP_PROMPT)
         self.info_label.setText(media.summary() if media else "")
         self.progress_bar.setRange(0, 1000)
@@ -733,9 +780,8 @@ class MainWindow(QMainWindow):
         tracks = media.audio_tracks if media else []
         for track in tracks:
             self.track_combo.addItem(track.label(), track.order)
-        default = next((t.order for t in tracks if t.is_default), 0)
         if tracks:
-            self.track_combo.setCurrentIndex(default)
+            self.track_combo.setCurrentIndex(edits.track_index if edits else 0)
         self.track_combo.blockSignals(False)
         self._update_audio_ui()
         self._update_output_preview()
@@ -743,6 +789,9 @@ class MainWindow(QMainWindow):
     # ---- 대기열 ----
 
     def _refresh_queue(self, reset_status: bool = False) -> None:
+        selected = self._selected_queue_paths() if not reset_status else set()
+        if not self._encoding and self.media and self.media.path not in selected:
+            selected.clear()
         statuses = {} if reset_status else {
             path: item.text(1) for path, item in self._queue_items.items()
         }
@@ -756,6 +805,8 @@ class MainWindow(QMainWindow):
             item.setToolTip(0, f"{media.path}\n{media.summary()}")
             item.setToolTip(2, str(media.path.parent))
             self.queue_view.addTopLevelItem(item)
+            if media.path in selected:
+                item.setSelected(True)
             self._queue_items[media.path] = item
         self.queue_view.blockSignals(False)
         self._update_queue_controls()
@@ -794,6 +845,8 @@ class MainWindow(QMainWindow):
         if not removed:
             return
         self._sources = [media for media in self._sources if media.path not in removed]
+        for path in removed:
+            self._edits.pop(path, None)
         if self._encoding:
             self._jobs = deque(
                 (media, job) for media, job in self._jobs if media.path not in removed
@@ -836,7 +889,8 @@ class MainWindow(QMainWindow):
         self._jobs.clear()
         self._encoding = self._cancelled = self._clear_requested = False
         self._total = self._completed = self._failed = 0
-        self._track_order = -1
+        self._edits.clear()
+        self._editing_path = None
         self._current_fraction = 0.0
         self._progress_text = ""
         self._last_result = (False, "")
@@ -855,12 +909,16 @@ class MainWindow(QMainWindow):
         index = self.track_combo.currentIndex()
         return self.media.audio_tracks[index] if index >= 0 else None
 
-    def _on_track_changed(self, _index: int) -> None:
+    def _on_track_changed(self, index: int) -> None:
+        if self.media and self.media.path in self._edits and not self._encoding:
+            self._save_edits()
+            self._edits[self.media.path].track_index = index
         self._update_audio_ui()
 
     def _update_audio_ui(self) -> None:
         track = self._current_track()
         if track is None:
+            self.language_combo.setEditText("")
             self.track_combo.setEnabled(False)
             self.language_combo.setEnabled(False)
             self.language_note.setText("No audio track" if self.media else "")
@@ -872,9 +930,9 @@ class MainWindow(QMainWindow):
             self.language_combo.setEnabled(False)
             self.language_note.setText("Taken from the source track")
         else:
-            self.language_combo.setEditText(
-                languages.display_name(self.settings.fallback_language)
-            )
+            edits = self._edits.get(self.media.path)
+            fallback = languages.display_name(self.settings.fallback_language)
+            self.language_combo.setEditText(edits.languages.get(track.order, fallback) if edits else fallback)
             self.language_combo.setEnabled(True)
             self.language_note.setText("Source track has no language tag - choose or type an ISO 639-2 code")
         profile = encoder.audio_profile(track.channels)
@@ -922,6 +980,7 @@ class MainWindow(QMainWindow):
         )
 
     def _set_inputs_enabled(self, enabled: bool) -> None:
+        self.title_edit.setEnabled(enabled and self.media is not None and self.media.path in self._edits)
         for widget in (
             self.drop_area, self.open_button, self.description_combo,
             self.output_dir_edit, self.output_browse, self.suffix_edit, self.codec_combo,
@@ -937,17 +996,9 @@ class MainWindow(QMainWindow):
         if not self.media.supported_resolution:
             self._show_resolution_warning()
             return
-        track = self._current_track()
-        fallback = self.settings.fallback_language
-        if track is not None and not track.language:
-            fallback = languages.parse_display(self.language_combo.currentText())
-        if not languages.is_valid_code(fallback):
-            QMessageBox.critical(self, "Invalid language", "Enter a three-letter ISO 639-2 code (e.g. eng, kor, jpn).")
-            return
-        self._track_order = self.track_combo.currentIndex()
         description = self.description_combo.currentText().strip()
         try:
-            jobs = self._prepare_jobs(fallback, description)
+            jobs = self._prepare_jobs()
         except OSError as exc:
             QMessageBox.critical(self, "Invalid output", str(exc))
             return
@@ -966,7 +1017,8 @@ class MainWindow(QMainWindow):
             if answer != QMessageBox.StandardButton.Yes:
                 return
 
-        self.settings.fallback_language = fallback
+        if self.language_combo.isEnabled():
+            self.settings.fallback_language = languages.parse_display(self.language_combo.currentText())
         self._store_settings()
         self.description_combo.clear()
         self.description_combo.addItems(self.settings.description_history)
@@ -976,6 +1028,7 @@ class MainWindow(QMainWindow):
         for error in self._source_errors:
             self.log_view.appendPlainText(f"[skipped] {error}")
         self._jobs = deque(jobs)
+        self._editing_path = self.media.path
         self._total = len(jobs)
         self._completed = self._failed = 0
         self._cancelled = False
@@ -987,7 +1040,8 @@ class MainWindow(QMainWindow):
         self.cancel_button.setEnabled(True)
         self._start_next_job()
 
-    def _prepare_jobs(self, fallback: str, description: str) -> list[tuple[MediaInfo, encoder.EncodeJob]]:
+    def _prepare_jobs(self) -> list[tuple[MediaInfo, encoder.EncodeJob]]:
+        self._save_edits()
         sources = self._sources
         source_paths = {media.path.resolve() for media in sources}
         outputs: set[Path] = set()
@@ -1012,18 +1066,23 @@ class MainWindow(QMainWindow):
                     out = base.with_name(f"{base.stem}_{number}{base.suffix}")
                     number += 1
             outputs.add(out.resolve())
-            tracks = media.audio_tracks
-            track = (
-                tracks[self._track_order] if 0 <= self._track_order < len(tracks)
-                else next((t for t in tracks if t.is_default), tracks[0] if tracks else None)
-            )
+            edits = self._edits[media.path]
+            track = media.audio_tracks[edits.track_index] if media.audio_tracks else None
+            language = self.settings.fallback_language
+            if track:
+                language = track.language or languages.parse_display(edits.languages.get(track.order, language))
+                if not languages.is_valid_code(language):
+                    self.queue_view.setCurrentItem(self._queue_items[media.path])
+                    QMessageBox.critical(self, "Invalid language", f"{media.path}\nEnter a three-letter ISO 639-2 code (e.g. eng, kor, jpn).")
+                    return []
             job = encoder.EncodeJob(
                 input_path=media.path,
                 output_path=out,
                 audio_stream_index=track.stream_index if track else None,
                 audio_channels=track.channels if track else 0,
-                language=track.language if track and track.language else fallback,
-                description=description,
+                language=language,
+                title=edits.title.strip(),
+                description=edits.description.strip(),
                 video_codec=self.codec_combo.currentData(),
                 downscale=media.is_uhd,
                 color_transfer=media.color_transfer,
@@ -1043,10 +1102,6 @@ class MainWindow(QMainWindow):
         self._progress_text = ""
         self._show_media(media)
         self._set_queue_status(media.path, "Encoding")
-        for index, track in enumerate(media.audio_tracks):
-            if track.stream_index == job.audio_stream_index:
-                self.track_combo.setCurrentIndex(index)
-                break
         self.output_preview.setText(str(job.output_path))
         self._set_inputs_enabled(False)
         self.queue_label.setText(f"Encoding {self._completed + 1}/{self._total}: {media.path.name}")
@@ -1120,9 +1175,10 @@ class MainWindow(QMainWindow):
         if self._clear_requested:
             self._reset_queue()
             return
-        self._show_media(self._sources[0])
-        if self._track_order >= 0:
-            self.track_combo.setCurrentIndex(self._track_order)
+        self.queue_view.clearSelection()
+        media = next((m for m in self._sources if m.path == self._editing_path), self._sources[0])
+        self._show_media(media)
+        self.queue_view.setCurrentItem(self._queue_items[media.path])
         self.cancel_button.setEnabled(False)
         self._set_inputs_enabled(True)
         self._update_start_enabled()
