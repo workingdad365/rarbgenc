@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ntpath
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -67,10 +68,19 @@ class EncodeJob:
             self.title = self.input_path.stem
 
 
-def output_path_for(input_path: Path, output_dir: str, suffix: str) -> Path:
+def output_path_for(input_path: Path, output_dir: str, suffix: str, *, title: str | None = None) -> Path:
     """출력 파일 경로 생성. output_dir 가 비어 있으면 원본과 같은 폴더"""
     directory = Path(output_dir).expanduser() if output_dir.strip() else input_path.parent
-    return directory / f"{input_path.stem}{suffix}.mp4"
+    stem = input_path.stem if title is None else title.strip()
+    name = f"{stem}{suffix}.mp4"
+    if title is not None:
+        if not stem:
+            raise ValueError("Enter a title or uncheck 'Use title as filename'.")
+        if any(c in name for c in '/\\:') or ntpath.isreserved(name):
+            raise ValueError("The title and suffix must form a valid Windows filename.")
+        if len(name.encode("utf-16-le")) > 510:
+            raise ValueError("Shorten the title or suffix. The filename exceeds 255 characters.")
+    return directory / name
 
 
 def _common_prefix(ffmpeg: str, job: EncodeJob) -> list[str]:

@@ -129,6 +129,12 @@ def test_pass2_description_with_special_characters():
     assert f"description={desc}" in cmd
 
 
+@pytest.mark.parametrize("title", ["   ", "../movie", r"..\movie", "C:movie", "NUL", "a?b", "x" * 252])
+def test_invalid_title_filename(title):
+    with pytest.raises(ValueError):
+        encoder.output_path_for(Path("movie.mkv"), "", "", title=title)
+
+
 def test_output_path_for():
     src = Path("C:/videos/Some.Movie.mkv")
     assert encoder.output_path_for(src, "", "_ENCODED") == Path("C:/videos/Some.Movie_ENCODED.mp4")

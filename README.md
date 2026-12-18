@@ -141,7 +141,7 @@ rarbgenc "movie.mkv"     # open the window with a file preloaded
 4. Choose the codec, output directory and suffix under **Output (all files)**.
 5. Once scanning finishes, click **Start encoding** once to process the entire queue.
 
-Output: `<output dir>/<source name><suffix>.mp4`
+Default output: `<output dir>/<source name><suffix>.mp4`
 
 ### Batch processing
 
@@ -153,7 +153,8 @@ Output: `<output dir>/<source name><suffix>.mp4`
   junctions are not followed during recursive traversal.
 - Edits stay with each queued file when switching rows. **Title** defaults to the source
   filename without its extension. Clear it to omit both MP4 `title` and `comment` tags.
-  Editing the title leaves the output filename unchanged.
+- **Use title as filename** starts unchecked for each file. Check it to save that file as
+  `<title><suffix>.mp4`. The title must be nonempty and the filename must be valid on Windows.
 - Each file starts with its default audio track, or its first track if none is marked as default.
   Each track keeps its own language tag, with the saved fallback language used only
   when no tag exists. Silent videos remain silent.

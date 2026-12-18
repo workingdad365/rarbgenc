@@ -15,6 +15,7 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent, QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
     QFileDialog,
     QFormLayout,
@@ -49,6 +50,7 @@ class QueueEdits:
     description: str
     track_index: int
     languages: dict[int, str]
+    use_title_as_filename: bool = False
 
 
 VIDEO_FILTER = "Video files (" + " ".join(f"*{ext}" for ext in VIDEO_EXTENSIONS) + ");;All files (*)"
@@ -409,12 +411,20 @@ class MainWindow(QMainWindow):
         self.title_edit = QLineEdit(audio_box)
         self.title_edit.setEnabled(False)
         self.title_edit.setPlaceholderText("No MP4 title")
-        self.title_edit.setToolTip("MP4 title and comment. Does not change the output filename.")
+        self.title_edit.setToolTip("MP4 title and comment")
+        self.title_edit.textChanged.connect(self._update_output_preview)
+        self.use_title_check = QCheckBox("Use title as filename", audio_box)
+        self.use_title_check.setEnabled(False)
+        self.use_title_check.setToolTip("Use this file's title followed by the output suffix and .mp4")
+        self.use_title_check.toggled.connect(self._update_output_preview)
+        title_row = QHBoxLayout()
+        title_row.addWidget(self.title_edit, 1)
+        title_row.addWidget(self.use_title_check)
         self.description_combo = QComboBox(audio_box)
         self.description_combo.setEditable(True)
         self.description_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
         self.description_combo.lineEdit().setMaxLength(255)
-        audio_form.addRow("Title:", self.title_edit)
+        audio_form.addRow("Title:", title_row)
         audio_form.addRow("Description:", self.description_combo)
         self.track_combo = QComboBox(audio_box)
         self.track_combo.setToolTip("Choose the audio track for this file only.")
@@ -749,6 +759,7 @@ class MainWindow(QMainWindow):
             return
         edits = self._edits[self.media.path]
         edits.title = self.title_edit.text()
+        edits.use_title_as_filename = self.use_title_check.isChecked()
         edits.description = self.description_combo.currentText()
         if self.language_combo.isEnabled():
             edits.languages[edits.track_index] = self.language_combo.currentText()
@@ -766,6 +777,8 @@ class MainWindow(QMainWindow):
         self.media = media
         edits = self._edits.get(media.path) if media else None
         self.title_edit.setEnabled(edits is not None and not self._encoding)
+        self.use_title_check.setEnabled(self.title_edit.isEnabled())
+        self.use_title_check.setChecked(edits.use_title_as_filename if edits else False)
         self.title_edit.setText(edits.title if edits else "")
         if edits:
             self.description_combo.setEditText(edits.description)
@@ -950,12 +963,16 @@ class MainWindow(QMainWindow):
         if self.media is None:
             return None
         return encoder.output_path_for(
-            self.media.path, self.output_dir_edit.text(), self.suffix_edit.text()
+            self.media.path, self.output_dir_edit.text(), self.suffix_edit.text(),
+            title=self.title_edit.text() if self.use_title_check.isChecked() else None,
         )
 
     def _update_output_preview(self) -> None:
-        out = self._output_path()
-        self.output_preview.setText(str(out) if out else "")
+        try:
+            out = self._output_path()
+            self.output_preview.setText(str(out) if out else "")
+        except ValueError as exc:
+            self.output_preview.setText(str(exc))
         self._update_start_enabled()
 
     def _update_start_enabled(self) -> None:
@@ -981,6 +998,7 @@ class MainWindow(QMainWindow):
 
     def _set_inputs_enabled(self, enabled: bool) -> None:
         self.title_edit.setEnabled(enabled and self.media is not None and self.media.path in self._edits)
+        self.use_title_check.setEnabled(self.title_edit.isEnabled())
         for widget in (
             self.drop_area, self.open_button, self.description_combo,
             self.output_dir_edit, self.output_browse, self.suffix_edit, self.codec_combo,
@@ -1050,9 +1068,16 @@ class MainWindow(QMainWindow):
             if not media.supported_resolution:
                 self._show_resolution_warning(media)
                 return []
-            out = encoder.output_path_for(
-                media.path, self.output_dir_edit.text(), self.suffix_edit.text()
-            )
+            edits = self._edits[media.path]
+            try:
+                out = encoder.output_path_for(
+                    media.path, self.output_dir_edit.text(), self.suffix_edit.text(),
+                    title=edits.title if edits.use_title_as_filename else None,
+                )
+            except ValueError as exc:
+                self.queue_view.setCurrentItem(self._queue_items[media.path])
+                QMessageBox.critical(self, "Invalid output", f"{media.path}\n{exc}")
+                return []
             if out.resolve() in source_paths:
                 QMessageBox.critical(
                     self, "Invalid output",
@@ -1066,7 +1091,6 @@ class MainWindow(QMainWindow):
                     out = base.with_name(f"{base.stem}_{number}{base.suffix}")
                     number += 1
             outputs.add(out.resolve())
-            edits = self._edits[media.path]
             track = media.audio_tracks[edits.track_index] if media.audio_tracks else None
             language = self.settings.fallback_language
             if track:

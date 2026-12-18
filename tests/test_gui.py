@@ -310,8 +310,13 @@ def test_folder_batch_encodes_all_supported_videos(qapp, no_dialogs, ffmpeg_path
     assert len(window._source_errors) == 2
     assert no_dialogs == []
     window.title_edit.setText("천녀유혼")
+    assert not window.use_title_check.isChecked()
+    assert window.output_preview.text().endswith("first_ENCODED.mp4")
+    window.use_title_check.click()
+    assert window.output_preview.text().endswith("천녀유혼_ENCODED.mp4")
     window.track_combo.setCurrentIndex(1)
     window.queue_view.setCurrentItem(window.queue_view.topLevelItem(1))
+    assert not window.use_title_check.isChecked()
     assert window.title_edit.text() == "second"
     window.title_edit.clear()
     window.description_combo.setEditText("Second movie")
@@ -321,7 +326,7 @@ def test_folder_batch_encodes_all_supported_videos(qapp, no_dialogs, ffmpeg_path
     assert window.runner is not None
     assert not window.output_browse.isEnabled()
     _wait_finished(window)
-    for path, language in [(source / "first_ENCODED.mp4", "kor"), (nested / "second_ENCODED.mp4", "jpn")]:
+    for path, language in [(source / "천녀유혼_ENCODED.mp4", "kor"), (nested / "second_ENCODED.mp4", "jpn")]:
         media = gui.probe(ffmpeg_paths.ffprobe, path)
         assert media.is_1080p
         assert len(media.audio_tracks) == 1
@@ -509,6 +514,30 @@ def test_batch_uses_each_files_audio_indices_and_languages(batch_window, no_dial
     window.cancel_encoding()
     window.queue_view.setCurrentItem(window.queue_view.topLevelItem(2))
     assert window.title_edit.text() == "Third"
+
+
+def test_title_filename_per_item_and_collisions(batch_window, tmp_path, no_dialogs):
+    window, runners, media = batch_window
+    window.output_dir_edit.setText(str(tmp_path))
+    window.suffix_edit.clear()
+    window.use_title_check.click()
+    window.title_edit.setText("천녀유혼")
+    assert window.output_preview.text() == str(tmp_path / "천녀유혼.mp4")
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(1))
+    assert not window.use_title_check.isChecked()
+    window.use_title_check.click()
+    window.title_edit.clear()
+    window.queue_view.setCurrentItem(window.queue_view.topLevelItem(0))
+    assert window.use_title_check.isChecked()
+    window.start_encoding()
+    assert not runners and no_dialogs[-1][0] == "critical"
+    assert window.media is list(media.values())[1]
+    window.title_edit.setText("천녀유혼")
+    assert [job.output_path.name for _, job in window._prepare_jobs()] == [
+        "천녀유혼.mp4", "천녀유혼_2.mp4", "a.mp4",
+    ]
+    window.use_title_check.click()
+    assert window.output_preview.text() == str(tmp_path / "b.mp4")
 
 
 def test_invalid_language_focuses_affected_file_before_encoding(batch_window, no_dialogs):
